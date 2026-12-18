@@ -16,7 +16,7 @@ from sklearn.metrics import (
 )
 
 st.set_page_config(
-    page_title="Breast Cancer Classification",
+    page_title="Breast Cancer Detection",
     page_icon="🩺",
     layout="wide"
 )
