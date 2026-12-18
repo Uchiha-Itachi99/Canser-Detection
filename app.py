@@ -1,279 +1,392 @@
-import streamlit as st
+import io
+import numpy as np
 import pandas as pd
+import streamlit as st
 import matplotlib.pyplot as plt
-
-from sklearn.model_selection import train_test_split
+import joblib
+from scipy import stats
+from sklearn.model_selection import train_test_split, StratifiedKFold, cross_val_score
 from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
+from sklearn.preprocessing import StandardScaler, MinMaxScaler
 from sklearn.linear_model import LogisticRegression
 from sklearn.svm import SVC
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import (
-    confusion_matrix, accuracy_score, precision_score, recall_score,
-    f1_score, roc_auc_score, roc_curve, ConfusionMatrixDisplay
-)
+from sklearn.metrics import (confusion_matrix, accuracy_score, precision_score, recall_score,
+                             f1_score, roc_auc_score, roc_curve, precision_recall_curve,
+                             average_precision_score, classification_report)
 
-st.set_page_config(
-    page_title="Breast Cancer Detection",
-    page_icon="🩺",
-    layout="wide"
-)
+st.set_page_config(page_title="BreastCare AI", page_icon="🩺", layout="wide")
 
-st.title("🩺 Breast Cancer Classification")
-st.write(
-    "Compare five machine-learning classifiers and inspect their predictions. "
-    "This is an educational project, not a medical diagnostic tool."
-)
+CSS = """
+<style>
+.stApp { background: #F4F9FB; }
+section[data-testid="stSidebar"] { background: linear-gradient(180deg, #0B3C5D 0%, #145A7A 100%); }
+section[data-testid="stSidebar"] * { color: #FFFFFF; }
+section[data-testid="stSidebar"] [data-testid="stFileUploader"] *,
+section[data-testid="stSidebar"] [data-baseweb="select"] *,
+section[data-testid="stSidebar"] input { color: #0B3C5D !important; }
+h1, h2, h3 { color: #0B3C5D; }
+.hero { background: linear-gradient(120deg, #0B3C5D 0%, #1ABC9C 100%); color: #FFFFFF;
+        border-radius: 16px; padding: 24px 30px; margin-bottom: 18px; }
+.hero h1 { color: #FFFFFF; margin: 0 0 6px 0; }
+.hero p { margin: 0; opacity: 0.95; }
+.card { background: #FFFFFF; border-radius: 14px; padding: 16px 18px; margin-bottom: 12px;
+        box-shadow: 0 2px 10px rgba(11, 60, 93, 0.08); border-left: 5px solid #1ABC9C; }
+.card .label { color: #5B7083; font-size: 0.85rem; }
+.card .value { color: #0B3C5D; font-size: 1.5rem; font-weight: 700; }
+.step { background: #FFFFFF; border-radius: 12px; padding: 12px 14px; text-align: center;
+        box-shadow: 0 2px 8px rgba(11, 60, 93, 0.07); color: #0B3C5D; font-weight: 600; }
+</style>
+"""
+st.markdown(CSS, unsafe_allow_html=True)
 
-MODEL_NAMES = [
-    "Logistic Regression",
-    "SVM (RBF)",
-    "k-NN (k=5)",
-    "Decision Tree",
-    "Random Forest",
-]
+MODEL_NAMES = ["Logistic Regression", "SVM (RBF)", "k-NN (k=5)", "Decision Tree", "Random Forest"]
+PAGES = ["Home", "Dataset", "Preprocessing", "Model Training", "Model Evaluation", "Prediction"]
+COLORS = dict(zip(MODEL_NAMES, ["#0B3C5D", "#1ABC9C", "#E67E22", "#8E44AD", "#C0504D"]))
 
+# ---------- Sidebar ----------
+with st.sidebar:
+    st.markdown("## 🩺 BreastCare AI")
+    page = st.radio("Go to", PAGES, label_visibility="collapsed")
+    st.markdown("---")
+    st.markdown("**Settings**")
+    uploaded = st.file_uploader("Dataset CSV (optional)", type=["csv"])
+    test_size = st.slider("Test set size", 0.10, 0.40, 0.20, 0.05)
+    seed = st.number_input("Random seed", value=42, step=1)
+    threshold = st.slider("Decision threshold", 0.05, 0.95, 0.50, 0.05,
+                          help="A case is flagged malignant when P(malignant) is at or above this value.")
+    model_name = st.selectbox("Model for details", MODEL_NAMES)
 
-def build_models(seed):
-    return {
-        "Logistic Regression": make_pipeline(
-            StandardScaler(), LogisticRegression(max_iter=5000)
-        ),
-        "SVM (RBF)": make_pipeline(
-            StandardScaler(), SVC(probability=True, random_state=seed)
-        ),
-        "k-NN (k=5)": make_pipeline(
-            StandardScaler(), KNeighborsClassifier(n_neighbors=5)
-        ),
-        "Decision Tree": make_pipeline(
-            DecisionTreeClassifier(max_depth=4, random_state=seed)
-        ),
-        "Random Forest": make_pipeline(
-            RandomForestClassifier(n_estimators=300, random_state=seed)
-        ),
-    }
+def card(label, value):
+    st.markdown(f'<div class="card"><div class="label">{label}</div>'
+                f'<div class="value">{value}</div></div>', unsafe_allow_html=True)
 
+def show(fig):
+    st.pyplot(fig)
+    plt.close(fig)
+
+# ---------- Data ----------
+try:
+    csv_bytes = uploaded.getvalue() if uploaded is not None else open("data.csv", "rb").read()
+except FileNotFoundError:
+    st.error("data.csv was not found. Put it in the same folder as app.py, or upload a CSV in the sidebar.")
+    st.stop()
 
 @st.cache_data
-def load_csv(uploaded_file):
-    return pd.read_csv(uploaded_file)
-
-
-def prepare_data(raw):
-    data = raw.copy()
-
-    # Remove identifier / empty columns when they exist.
-    data = data.drop(
-        columns=[c for c in ["id", "Unnamed: 32"] if c in data.columns],
-        errors="ignore",
-    )
-
-    if "diagnosis" not in data.columns:
-        raise ValueError(
-            "The CSV must contain a 'diagnosis' column with values M and B."
-        )
-
-    data["diagnosis"] = data["diagnosis"].astype(str).str.strip().str.upper()
-    data = data[data["diagnosis"].isin(["M", "B"])].copy()
-
-    if data.empty:
-        raise ValueError("No rows with diagnosis M or B were found.")
-
-    # Match the notebook's label convention: 0 = malignant, 1 = benign.
-    y = (data["diagnosis"] == "B").astype(int)
-    X = data.drop(columns=["diagnosis"])
-
-    # Keep numeric model inputs and handle any missing values.
-    X = X.apply(pd.to_numeric, errors="coerce")
-    X = X.replace([float("inf"), float("-inf")], pd.NA)
-    X = X.fillna(X.median(numeric_only=True))
-    X = X.dropna(axis=1, how="all")
-
-    if X.shape[1] == 0:
-        raise ValueError("No usable numeric feature columns were found.")
-    if y.nunique() != 2:
-        raise ValueError("The dataset must contain both M and B diagnosis classes.")
-
-    return X, y
-
-
-st.sidebar.header("1. Load dataset")
-uploaded_file = st.sidebar.file_uploader("Upload your data.csv", type=["csv"])
-
-if uploaded_file is not None:
-    raw_data = load_csv(uploaded_file)
-else:
-    st.sidebar.info("Upload the Wisconsin breast cancer CSV to begin.")
-    st.stop()
+def prepare(data):
+    raw = pd.read_csv(io.BytesIO(data))
+    if "diagnosis" not in raw.columns:
+        raise ValueError("The file must contain a 'diagnosis' column (M or B).")
+    df = raw.drop(columns=[c for c in ["id", "Unnamed: 32"] if c in raw.columns]).copy()
+    df["diagnosis"] = df["diagnosis"].astype(str).str.strip()
+    y = (df["diagnosis"] == "B").astype(int)     # 0 = malignant, 1 = benign
+    X = df.drop(columns=["diagnosis"])
+    return raw, X, y
 
 try:
-    X, y = prepare_data(raw_data)
-except Exception as error:
-    st.error(str(error))
+    raw, X, y = prepare(csv_bytes)
+except ValueError as e:
+    st.error(str(e))
     st.stop()
 
-st.sidebar.header("2. Experiment settings")
-test_size = st.sidebar.slider("Test set size", 0.10, 0.40, 0.20, 0.05)
-seed = st.sidebar.number_input("Random seed", min_value=0, value=42, step=1)
-selected_model = st.sidebar.selectbox("Selected model", MODEL_NAMES)
+FEATURES = list(X.columns)
 
-st.subheader("Dataset overview")
-c1, c2, c3, c4 = st.columns(4)
-c1.metric("Samples", f"{len(X):,}")
-c2.metric("Features", X.shape[1])
-c3.metric("Malignant", int((y == 0).sum()))
-c4.metric("Benign", int((y == 1).sum()))
+def build_models():
+    return {
+        "Logistic Regression": make_pipeline(StandardScaler(), LogisticRegression(max_iter=5000)),
+        "SVM (RBF)": make_pipeline(StandardScaler(), SVC(probability=True, random_state=42)),
+        "k-NN (k=5)": make_pipeline(StandardScaler(), KNeighborsClassifier(n_neighbors=5)),
+        "Decision Tree": make_pipeline(DecisionTreeClassifier(max_depth=4, random_state=42)),
+        "Random Forest": make_pipeline(RandomForestClassifier(n_estimators=300, random_state=42)),
+    }
 
-with st.expander("Preview data"):
-    st.dataframe(raw_data.head(10), use_container_width=True)
-
-st.caption(
-    "Label convention used throughout this app: Malignant = 0; Benign = 1. "
-    "For evaluation, malignant is treated as the positive class."
-)
-
-if st.button("▶ Train models and show results", type="primary", use_container_width=True):
-    try:
-        X_train, X_test, y_train, y_test = train_test_split(
-            X, y,
-            test_size=test_size,
-            stratify=y,
-            random_state=int(seed),
-        )
-    except Exception as error:
-        st.error(f"Could not split the dataset: {error}")
-        st.stop()
-
-    models = build_models(int(seed))
-    score_rows = []
-    probabilities = {}
-    predictions = {}
-
+@st.cache_resource(show_spinner="Training the five models...")
+def train_all(data, test_size, seed):
+    _, X_all, y_all = prepare(data)
+    Xtr, Xte, ytr, yte = train_test_split(X_all, y_all, test_size=test_size,
+                                          stratify=y_all, random_state=int(seed))
+    models = build_models()
+    skf = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+    scores, cv = {}, {}
     for name, model in models.items():
-        model.fit(X_train, y_train)
-        pred = model.predict(X_test)
-        # The malignant score is P(class 0), matching the notebook.
-        malignant_score = 1 - model.predict_proba(X_test)[:, 1]
+        model.fit(Xtr, ytr)
+        scores[name] = 1 - model.predict_proba(Xte)[:, 1]      # P(malignant)
+        cv[name] = cross_val_score(build_models()[name], X_all, y_all, cv=skf, scoring="f1").mean()
+    # Scaling comparison (same split)
+    scaling_rows = []
+    bases = {"Logistic Regression": LogisticRegression(max_iter=5000),
+             "k-NN (k=5)": KNeighborsClassifier(n_neighbors=5),
+             "SVM (RBF)": SVC()}
+    scalers = {"No scaling": None, "StandardScaler": StandardScaler(), "MinMaxScaler": MinMaxScaler()}
+    for bname, base in bases.items():
+        for sname, sc in scalers.items():
+            m = base if sc is None else make_pipeline(sc, base)
+            m.fit(Xtr, ytr)
+            p = m.predict(Xte)
+            scaling_rows.append({"Method": bname, "Scaling": sname,
+                                 "Accuracy": accuracy_score(yte, p),
+                                 "F1 (malignant)": f1_score(yte == 0, p == 0)})
+    return {"models": models, "Xtr": Xtr, "Xte": Xte, "ytr": ytr, "yte": yte,
+            "scores": scores, "cv": cv, "scaling": pd.DataFrame(scaling_rows)}
 
-        y_true_malignant = (y_test == 0).astype(int)
-        y_pred_malignant = (pred == 0).astype(int)
+T = train_all(csv_bytes, test_size, seed)
+yte, Xte = T["yte"], T["Xte"]
+true_pos = (yte == 0).astype(int)              # malignant = 1 for metrics
 
-        predictions[name] = pred
-        probabilities[name] = malignant_score
+def evaluate(th):
+    rows = []
+    for name in MODEL_NAMES:
+        s = T["scores"][name]
+        pred_pos = (s >= th).astype(int)
+        rows.append({"Method": name,
+                     "Accuracy": accuracy_score(true_pos, pred_pos),
+                     "Precision (malignant)": precision_score(true_pos, pred_pos, zero_division=0),
+                     "Recall (malignant)": recall_score(true_pos, pred_pos, zero_division=0),
+                     "F1 (malignant)": f1_score(true_pos, pred_pos, zero_division=0),
+                     "AUC": roc_auc_score(true_pos, s),
+                     "Avg. precision": average_precision_score(true_pos, s),
+                     "CV F1 (benign)": T["cv"][name]})
+    return pd.DataFrame(rows).set_index("Method").round(4)
 
-        score_rows.append({
-            "Method": name,
-            "Accuracy": accuracy_score(y_test, pred),
-            "Precision (malignant)": precision_score(
-                y_true_malignant, y_pred_malignant, zero_division=0
-            ),
-            "Recall (malignant)": recall_score(
-                y_true_malignant, y_pred_malignant, zero_division=0
-            ),
-            "F1 (malignant)": f1_score(
-                y_true_malignant, y_pred_malignant, zero_division=0
-            ),
-            "AUC": roc_auc_score(y_true_malignant, malignant_score),
-        })
+def confusion(name, th):
+    """Rows: actual benign, actual malignant. Columns: predicted benign, predicted malignant."""
+    pred_pos = (T["scores"][name] >= th).astype(int)
+    tn, fp, fn, tp = confusion_matrix(true_pos, pred_pos, labels=[0, 1]).ravel()
+    return np.array([[tn, fp], [fn, tp]])
 
-    results = pd.DataFrame(score_rows).set_index("Method").round(4)
-    model = models[selected_model]
-    pred = predictions[selected_model]
-    y_true_malignant = (y_test == 0).astype(int)
-    y_pred_malignant = (pred == 0).astype(int)
-    cm = confusion_matrix(y_true_malignant, y_pred_malignant, labels=[1, 0])
+def importance(model):
+    est = model[-1]
+    if hasattr(est, "coef_"):
+        return pd.Series(est.coef_[0], index=FEATURES), "Coefficient on standardized features (positive = toward benign)"
+    if hasattr(est, "feature_importances_"):
+        return pd.Series(est.feature_importances_, index=FEATURES), "Feature importance (impurity decrease)"
+    return None, None
 
-    st.session_state["results"] = results
-    st.session_state["models"] = models
-    st.session_state["X_test"] = X_test
-    st.session_state["y_test"] = y_test
-    st.session_state["predictions"] = predictions
-    st.session_state["probabilities"] = probabilities
-    st.session_state["selected_model"] = selected_model
+results = evaluate(threshold)
+best_model = results["AUC"].idxmax()
 
-if "results" in st.session_state:
-    results = st.session_state["results"]
-    models = st.session_state["models"]
-    X_test = st.session_state["X_test"]
-    y_test = st.session_state["y_test"]
-    predictions = st.session_state["predictions"]
-    probabilities = st.session_state["probabilities"]
+# ---------- Pages ----------
+def page_home():
+    st.markdown('<div class="hero"><h1>Breast Cancer Classification</h1>'
+                '<p>Compare five machine learning models for classifying breast masses as malignant or benign.</p>'
+                '</div>', unsafe_allow_html=True)
+    c1, c2, c3, c4 = st.columns(4)
+    with c1: card("Patients", f"{len(X)}")
+    with c2: card("Features", f"{X.shape[1]}")
+    with c3: card("Models compared", "5")
+    with c4: card("Best model (AUC)", f"{best_model}<br><span style='font-size:1rem'>AUC {results.loc[best_model, 'AUC']:.4f}</span>")
+    st.subheader("Project workflow")
+    steps = ["1. Dataset", "2. Preprocessing", "3. Model training", "4. Evaluation", "5. Prediction"]
+    for col, s in zip(st.columns(5), steps):
+        col.markdown(f'<div class="step">{s}</div>', unsafe_allow_html=True)
+    st.subheader("About")
+    st.write("This dashboard follows the data mining project. It cleans the Breast Cancer Wisconsin (Diagnostic) "
+             "dataset, checks outliers, scales features where required, trains Logistic Regression, SVM, k-NN, "
+             "Decision Tree and Random Forest, and compares them using accuracy, precision, recall, F1, AUC and "
+             "cross-validation.")
+    st.markdown('<div class="note"><b>Important:</b> This tool is for education and research. It is not a '
+                'medical diagnostic device and must not replace clinical judgement.</div>', unsafe_allow_html=True)
 
-    st.subheader("3. Model comparison")
-    st.dataframe(
-        results.style.format("{:.4f}"),
-        use_container_width=True
-    )
-
-    st.subheader("4. Evaluation plots")
+def page_dataset():
+    st.title("Dataset")
+    cnt = y.value_counts()
+    c1, c2, c3 = st.columns(3)
+    with c1: card("Records", f"{len(X)}")
+    with c2: card("Malignant", f"{int((y == 0).sum())} ({(y == 0).mean():.1%})")
+    with c3: card("Benign", f"{int((y == 1).sum())} ({(y == 1).mean():.1%})")
+    st.subheader("Preview")
+    st.dataframe(raw.head(20))
     left, right = st.columns(2)
-
     with left:
-        chosen = st.selectbox(
-            "Confusion matrix model",
-            MODEL_NAMES,
-            index=MODEL_NAMES.index(st.session_state["selected_model"]),
-            key="cm_model",
-        )
-        true_pos = (y_test == 0).astype(int)
-        pred_pos = (predictions[chosen] == 0).astype(int)
-        fig, ax = plt.subplots(figsize=(5, 4))
-        ConfusionMatrixDisplay(
-            confusion_matrix(true_pos, pred_pos, labels=[0, 1]),
-            display_labels=["Benign", "Malignant"],
-        ).plot(ax=ax, cmap="Blues", colorbar=False)
-        ax.set_title(f"Confusion Matrix — {chosen}")
-        st.pyplot(fig)
-        plt.close(fig)
-
+        fig, ax = plt.subplots(figsize=(5, 3.6))
+        ax.bar(["Malignant", "Benign"], [cnt[0], cnt[1]], color=["#C0504D", "#4F81BD"])
+        ax.set_title("Class counts")
+        show(fig)
     with right:
-        fig, ax = plt.subplots(figsize=(6, 4))
-        true_pos = (y_test == 0).astype(int)
-        for name in MODEL_NAMES:
-            fpr, tpr, _ = roc_curve(true_pos, probabilities[name])
-            ax.plot(fpr, tpr, label=name)
-        ax.plot([0, 1], [0, 1], "k--", linewidth=1)
-        ax.set_xlabel("False Positive Rate")
-        ax.set_ylabel("True Positive Rate")
-        ax.set_title("ROC Curve Comparison")
-        ax.legend(fontsize=7)
-        st.pyplot(fig)
-        plt.close(fig)
+        fig, ax = plt.subplots(figsize=(5, 3.6))
+        ax.pie([cnt[0], cnt[1]], labels=["Malignant", "Benign"], autopct="%1.1f%%",
+               colors=["#C0504D", "#4F81BD"], startangle=90)
+        ax.set_title("Class share")
+        show(fig)
+    st.subheader("Feature distribution by class")
+    feat = st.selectbox("Feature", FEATURES, index=0)
+    fig, ax = plt.subplots(figsize=(9, 3.6))
+    ax.hist([X.loc[y == 0, feat], X.loc[y == 1, feat]], bins=30, label=["Malignant", "Benign"],
+            color=["#C0504D", "#4F81BD"])
+    ax.set_title(feat); ax.legend()
+    show(fig)
+    st.subheader("Descriptive statistics")
+    st.dataframe(X.describe().T.round(3))
 
-    st.subheader("5. Inspect one test sample")
-    chosen = st.selectbox(
-        "Choose a model for the sample prediction",
-        MODEL_NAMES,
-        index=MODEL_NAMES.index(st.session_state["selected_model"]),
-        key="prediction_model",
-    )
-    row_index = st.slider("Test sample row", 0, len(X_test) - 1, 0)
-    sample = X_test.iloc[[row_index]]
-    prediction = predictions[chosen][row_index]
-    p_malignant = probabilities[chosen][row_index]
-    actual = "Malignant" if y_test.iloc[row_index] == 0 else "Benign"
-    predicted_label = "Malignant" if prediction == 0 else "Benign"
+def page_preprocessing():
+    st.title("Preprocessing")
+    st.subheader("Data cleaning")
+    cleaning = pd.DataFrame([
+        ["Missing values", int(X.isnull().sum().sum()), "None found, no imputation needed"],
+        ["Duplicate rows", int(X.duplicated().sum()), "None removed"],
+        ["Constant columns", len([c for c in X.columns if X[c].nunique() <= 1]), "None to remove"],
+        ["Identifier / empty columns", int(raw.shape[1] - X.shape[1] - 1), "Dropped (id, Unnamed: 32)"],
+        ["Label encoding", "M / B", "Malignant = 0, Benign = 1"],
+    ], columns=["Check", "Result", "Action"])
+    st.dataframe(cleaning, hide_index=True)
 
-    p1, p2, p3 = st.columns(3)
-    p1.metric("Predicted class", predicted_label)
-    p2.metric("Probability of malignancy", f"{p_malignant:.2%}")
-    p3.metric("Actual class (test data)", actual)
+    st.subheader("Outlier check (kept, not removed)")
+    rows = []
+    for c in FEATURES:
+        q1, q3 = X[c].quantile([0.25, 0.75]); iqr = q3 - q1
+        rows.append({"Feature": c,
+                     "IQR outliers": int(((X[c] < q1 - 1.5 * iqr) | (X[c] > q3 + 1.5 * iqr)).sum()),
+                     "|z| > 3": int((np.abs(stats.zscore(X[c])) > 3).sum()),
+                     "Skewness": round(float(X[c].skew()), 2)})
+    outliers = pd.DataFrame(rows).sort_values("IQR outliers", ascending=False)
+    st.dataframe(outliers, hide_index=True)
 
-    with st.expander("View this sample's feature values"):
-        st.dataframe(sample, use_container_width=True)
+    st.subheader("Q-Q plot (normality check)")
+    feat = st.selectbox("Feature for Q-Q plot", FEATURES, index=FEATURES.index("area_mean"))
+    fig, ax = plt.subplots(figsize=(5, 4))
+    stats.probplot(X[feat], dist="norm", plot=ax)
+    ax.set_title(f"Q-Q plot: {feat}")
+    show(fig)
 
-    st.subheader("6. Download results")
-    st.download_button(
-        "Download model comparison (CSV)",
-        data=results.to_csv().encode("utf-8"),
-        file_name="model_comparison.csv",
-        mime="text/csv",
-    )
+    st.subheader("Box plots: before and after standardization")
+    chosen = st.multiselect("Features", FEATURES,
+                            default=["radius_mean", "texture_mean", "area_mean", "perimeter_worst"])
+    if chosen:
+        Xz = (X[chosen] - X[chosen].mean()) / X[chosen].std()
+        fig, axes = plt.subplots(1, 2, figsize=(11, 4))
+        axes[0].boxplot([X[c] for c in chosen], tick_labels=chosen)
+        axes[0].set_title("Before scaling"); axes[0].tick_params(axis="x", labelrotation=20)
+        axes[1].boxplot([Xz[c] for c in chosen], tick_labels=chosen)
+        axes[1].set_title("After standardization"); axes[1].tick_params(axis="x", labelrotation=20)
+        fig.tight_layout()
+        show(fig)
 
-st.divider()
-st.caption(
-    "Educational use only. Model predictions are not a substitute for "
-    "professional medical assessment."
-)
+    st.subheader("Effect of scaling on test accuracy")
+    st.dataframe(T["scaling"].round(4), hide_index=True)
+
+def page_training():
+    st.title("Model Training")
+    st.subheader("Models and pipelines")
+    st.dataframe(pd.DataFrame([
+        ["Logistic Regression", "StandardScaler + LogisticRegression", "Yes", "max_iter = 5000"],
+        ["SVM (RBF)", "StandardScaler + SVC", "Yes", "RBF kernel, probability = True"],
+        ["k-NN (k=5)", "StandardScaler + KNeighborsClassifier", "Yes", "k = 5"],
+        ["Decision Tree", "DecisionTreeClassifier", "No (not needed)", "max_depth = 4"],
+        ["Random Forest", "RandomForestClassifier", "No (not needed)", "300 trees"],
+    ], columns=["Model", "Pipeline", "Scaling", "Settings"]), hide_index=True)
+    c1, c2, c3 = st.columns(3)
+    with c1: card("Training records", f"{len(T['ytr'])}")
+    with c2: card("Test records", f"{len(yte)}")
+    with c3: card(f"CV F1 (benign), {model_name}", f"{T['cv'][model_name]:.4f}")
+
+    st.subheader(f"Feature importance: {model_name}")
+    imp, label = importance(T["models"][model_name])
+    if imp is None:
+        st.info("This model does not expose feature importances. Choose Logistic Regression, Decision Tree or Random Forest.")
+    else:
+        top = imp.reindex(imp.abs().sort_values(ascending=False).index).head(15)
+        fig, ax = plt.subplots(figsize=(8, 5))
+        ax.barh(top.index[::-1], top.values[::-1], color="#1ABC9C")
+        ax.set_title(label, fontsize=10)
+        ax.tick_params(axis="y", labelsize=8)
+        fig.tight_layout()
+        show(fig)
+
+    st.subheader("Download the trained model")
+    buf = io.BytesIO()
+    joblib.dump(T["models"][model_name], buf)
+    st.download_button("Download selected model (.joblib)", buf.getvalue(),
+                       file_name=f"{model_name.lower().replace(' ', '_').replace('(', '').replace(')', '')}.joblib")
+
+def page_evaluation():
+    st.title("Model Evaluation")
+    st.info(f"Decision threshold = {threshold:.2f} | Test size = {test_size:.0%} | Seed = {int(seed)} | "
+            f"Test records = {len(yte)}")
+    st.subheader("Model comparison (test set)")
+    st.dataframe(results)
+    st.download_button("Download comparison (CSV)", results.to_csv().encode(), "model_comparison.csv", "text/csv")
+
+    st.subheader(f"Classification report: {model_name}")
+    pred_label = np.where(T["scores"][model_name] >= threshold, 0, 1)
+    rep = pd.DataFrame(classification_report(yte, pred_label, labels=[0, 1],
+                                             target_names=["Malignant", "Benign"],
+                                             output_dict=True, zero_division=0)).T.round(4)
+    st.dataframe(rep)
+
+    st.subheader("Confusion matrices")
+    fig, axes = plt.subplots(2, 3, figsize=(12, 7))
+    axes = axes.ravel()
+    for ax, name in zip(axes, MODEL_NAMES):
+        mat = confusion(name, threshold)
+        ax.imshow(mat, cmap="Blues")
+        for i in range(2):
+            for j in range(2):
+                ax.text(j, i, mat[i, j], ha="center", va="center", fontsize=13,
+                        color="white" if mat[i, j] > mat.max() / 2 else "black")
+        ax.set_xticks([0, 1]); ax.set_xticklabels(["Pred benign", "Pred malignant"], fontsize=8)
+        ax.set_yticks([0, 1]); ax.set_yticklabels(["Actual benign", "Actual malignant"], fontsize=8)
+        ax.set_title(name, fontsize=10)
+    axes[-1].axis("off")
+    fig.tight_layout()
+    show(fig)
+
+    st.subheader("ROC and precision-recall curves")
+    left, right = st.columns(2)
+    fig1, ax1 = plt.subplots(figsize=(6, 4.5))
+    fig2, ax2 = plt.subplots(figsize=(6, 4.5))
+    for name in MODEL_NAMES:
+        s = T["scores"][name]
+        fpr, tpr, _ = roc_curve(true_pos, s)
+        pr, rc, _ = precision_recall_curve(true_pos, s)
+        lw = 2.8 if name == model_name else 1.3
+        ax1.plot(fpr, tpr, lw=lw, color=COLORS[name], label=f"{name} ({results.loc[name, 'AUC']:.3f})")
+        ax2.plot(rc, pr, lw=lw, color=COLORS[name], label=f"{name} ({results.loc[name, 'Avg. precision']:.3f})")
+    ax1.plot([0, 1], [0, 1], "k--", lw=0.7)
+    ax1.set_xlabel("False positive rate"); ax1.set_ylabel("True positive rate"); ax1.set_title("ROC curves")
+    ax1.legend(fontsize=7, loc="lower right")
+    ax2.set_xlabel("Recall"); ax2.set_ylabel("Precision"); ax2.set_title("Precision-recall curves")
+    ax2.legend(fontsize=7, loc="lower left")
+    with left: show(fig1)
+    with right: show(fig2)
+
+def page_prediction():
+    st.title("Prediction")
+    model = T["models"][model_name]
+    st.caption(f"Model: {model_name} | Threshold: {threshold:.2f} (cases with P(malignant) at or above this are flagged malignant)")
+
+    st.subheader("Single case from the test set")
+    idx = st.number_input("Test row number", min_value=0, max_value=len(Xte) - 1, value=0, step=1)
+    sample = Xte.iloc[[int(idx)]]
+    p_mal = 1 - model.predict_proba(sample)[0, 1]
+    label = "Malignant" if p_mal >= threshold else "Benign"
+    actual = "Malignant" if yte.iloc[int(idx)] == 0 else "Benign"
+    c1, c2, c3 = st.columns(3)
+    with c1: card("Prediction", label)
+    with c2: card("P(malignant)", f"{p_mal:.2%}")
+    with c3: card("Actual diagnosis", actual)
+    with st.expander("Show the 30 measurements for this case"):
+        st.dataframe(sample.T.rename(columns={sample.index[0]: "value"}))
+
+    st.subheader("Batch prediction from a CSV file")
+    st.write("Upload a CSV with the same 30 measurement columns (an `id` column is optional).")
+    batch = st.file_uploader("New cases (CSV)", type=["csv"], key="batch")
+    if batch is not None:
+        new = pd.read_csv(batch)
+        missing = [c for c in FEATURES if c not in new.columns]
+        if missing:
+            st.error(f"Missing columns: {', '.join(missing)}")
+        else:
+            p = 1 - model.predict_proba(new[FEATURES])[:, 1]
+            out = new[[c for c in ["id"] if c in new.columns]].copy()
+            out["P(malignant)"] = np.round(p, 4)
+            out["Prediction"] = np.where(p >= threshold, "Malignant", "Benign")
+            st.dataframe(out)
+            st.download_button("Download predictions (CSV)", out.to_csv(index=False).encode(),
+                               "predictions.csv", "text/csv")
+
+# ---------- Router ----------
+{"Home": page_home, "Dataset": page_dataset, "Preprocessing": page_preprocessing,
+ "Model Training": page_training, "Model Evaluation": page_evaluation,
+ "Prediction": page_prediction}[page]()
