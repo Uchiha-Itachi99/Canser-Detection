@@ -1,4 +1,5 @@
 import io
+from pathlib import Path
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -15,7 +16,7 @@ from sklearn.metrics import (confusion_matrix, accuracy_score, precision_score, 
                              f1_score, roc_auc_score, roc_curve, precision_recall_curve,
                              average_precision_score, ConfusionMatrixDisplay)
 
-st.set_page_config(page_title="Breast Cancer Detection", page_icon="🩺", layout="wide")
+st.set_page_config(page_title="BreastCare AI", page_icon="🩺", layout="wide")
 
 MODEL_NAMES = ["Logistic Regression", "SVM (RBF)", "k-NN (k=5)", "Decision Tree", "Random Forest"]
 COLORS = dict(zip(MODEL_NAMES, ["#0B3C5D", "#1ABC9C", "#E67E22", "#8E44AD", "#C0504D"]))
@@ -100,6 +101,14 @@ def section(num, title, desc=""):
                 f'<p>{desc}</p></div></div>', unsafe_allow_html=True)
 
 
+def render_hero():
+    st.markdown(
+        '<div class="hero"><div><h1>Breast Cancer Classification</h1>'
+        '<p>Compare five machine-learning classifiers on the Wisconsin Diagnostic dataset.</p></div>'
+        '<span class="badge">Educational use only</span></div>',
+        unsafe_allow_html=True)
+
+
 def show(fig):
     st.pyplot(fig)
     plt.close(fig)
@@ -181,20 +190,40 @@ with st.sidebar:
     st.caption("Results update automatically when you change a setting.")
 
 # ---------- Data source ----------
+DATA_PATH = Path(__file__).resolve().parent / "data.csv"   # always next to app.py
 if uploaded is not None:
     data_bytes, source = uploaded.getvalue(), f"Uploaded: {uploaded.name}"
+elif DATA_PATH.exists():
+    data_bytes, source = DATA_PATH.read_bytes(), "data.csv"
 else:
-    try:
-        with open("data.csv", "rb") as f:
-            data_bytes = f.read()
-        source = "data.csv"
-    except FileNotFoundError:
-        st.error("data.csv was not found. Put it next to app.py, or upload a CSV in the sidebar.")
-        st.stop()
+    render_hero()
+    st.markdown("""
+    <div class="panel" style="text-align:center; padding: 36px 24px;">
+      <h3 style="margin-bottom:6px;">Welcome</h3>
+      <p style="color:#64788A; font-size:0.98rem; max-width:620px; margin:0 auto 18px auto;">
+        To start, load the Wisconsin Breast Cancer dataset. The model comparison, evaluation plots
+        and predictions will appear here once the data is loaded.
+      </p>
+      <div style="display:flex; gap:12px; justify-content:center; flex-wrap:wrap;">
+        <div class="kpi" style="min-width:200px;"><div class="kpi-label">Step 1</div>
+          <div class="kpi-value" style="font-size:1.05rem;">Upload a CSV</div>
+          <div class="kpi-hint">Use the sidebar on the left</div></div>
+        <div class="kpi" style="min-width:200px;"><div class="kpi-label">Step 2</div>
+          <div class="kpi-value" style="font-size:1.05rem;">Choose settings</div>
+          <div class="kpi-hint">Test size, seed and model</div></div>
+        <div class="kpi" style="min-width:200px;"><div class="kpi-label">Step 3</div>
+          <div class="kpi-value" style="font-size:1.05rem;">Explore results</div>
+          <div class="kpi-hint">Comparison, plots and predictions</div></div>
+      </div>
+    </div>
+    """, unsafe_allow_html=True)
+    st.info("Tip: to load the file automatically, place data.csv in the same folder as app.py.")
+    st.stop()
 
 try:
     raw_data, X, y = prepare_data(data_bytes)
 except ValueError as error:
+    render_hero()
     st.error(str(error))
     st.stop()
 
@@ -206,11 +235,7 @@ true_pos = (y_test == 0).astype(int)
 best_model = results["AUC"].idxmax()
 
 # ---------- Header ----------
-st.markdown(
-    '<div class="hero"><div><h1>Breast Cancer Classification</h1>'
-    '<p>Compare five machine-learning classifiers on the Wisconsin Diagnostic dataset.</p></div>'
-    '<span class="badge">Educational use only</span></div>',
-    unsafe_allow_html=True)
+render_hero()
 
 k1, k2, k3, k4 = st.columns(4)
 with k1: kpi("Samples", f"{len(X):,}", source)
