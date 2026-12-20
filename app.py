@@ -16,7 +16,7 @@ from sklearn.metrics import (confusion_matrix, accuracy_score, precision_score, 
                              f1_score, roc_auc_score, roc_curve, precision_recall_curve,
                              average_precision_score, ConfusionMatrixDisplay)
 
-st.set_page_config(page_title="BreastCare AI", page_icon="🩺", layout="wide")
+st.set_page_config(page_title="Breast cancer detection with AI", page_icon="🩺", layout="wide")
 
 MODEL_NAMES = ["Logistic Regression", "SVM (RBF)", "k-NN (k=5)", "Decision Tree", "Random Forest"]
 COLORS = dict(zip(MODEL_NAMES, ["#0B3C5D", "#1ABC9C", "#E67E22", "#8E44AD", "#C0504D"]))
